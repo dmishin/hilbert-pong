@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hilbert Pong</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #555; font: 12px system-ui, sans-serif; overflow: hidden; }
+  #wrap { display: flex; gap: 16px; align-items: center; justify-content: center; height: 100%; }
+  canvas { display: block; background: #000; image-rendering: pixelated; }
+  #reveal { display: none; background: #06080c; cursor: grab; image-rendering: auto; }
+  body.reveal #reveal { display: block; }
+  #help { position: fixed; bottom: 6px; left: 0; right: 0; text-align: center; pointer-events: none; }
+  body.nohelp #help { display: none; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="screen" width="512" height="512"></canvas>
+  <canvas id="reveal" width="512" height="512"></canvas>
+</div>
+<div id="help">arrows / WASD: move bat &nbsp;·&nbsp; R: reveal 3D &nbsp;·&nbsp; Space: pause &nbsp;·&nbsp; + / −: speed &nbsp;·&nbsp; H: hide this</div>
+<script>
+"use strict";
+
+// ---------------------------------------------------------------------------
+// Hilbert mapping: 64x64x64 cube  <->  1D index (2^18)  <->  512x512 screen
+// (John Skilling's transpose algorithm, "Programming the Hilbert curve", 2004)
+// ---------------------------------------------------------------------------
+const N3 = 64, B3 = 6;     // cube side, bits per axis
+const N2 = 512, B2 = 9;    // screen side, bits per axis
+const TOTAL_BITS = 18;     // 3*6 == 2*9
+
+function axesToTranspose(X, b, n) {
+  const M = 1 << (b - 1);
+  for (let Q = M; Q > 1; Q >>= 1) {
+    const P = Q - 1;
+    for (let i = 0; i < n; i++) {
+      if (X[i] & Q) X[0] ^= P;
+      else { const t = (X[0] ^ X[i]) & P; X[0] ^= t; X[i] ^= t; }
+    }
+  }
+  for (let i = 1; i < n; i++) X[i] ^= X[i - 1];
+  let t = 0;
+  for (let Q = M; Q > 1; Q >>= 1) if (X[n - 1] & Q) t ^= Q - 1;
+  for (let i = 0; i < n; i++) X[i] ^= t;
+}
+
+function transposeToAxes(X, b, n) {
+  const N = 2 << (b - 1);
+  let t = X[n - 1] >> 1;
+  for (let i = n - 1; i > 0; i--) X[i] ^= X[i - 1];
+  X[0] ^= t;
+  for (let Q = 2; Q !== N; Q <<= 1) {
+    const P = Q - 1;
+    for (let i = n - 1; i >= 0; i--) {
+      if (X[i] & Q) X[0] ^= P;
+      else { t = (X[0] ^ X[i]) & P; X[0] ^= t; X[i] ^= t; }
+    }
+  }
+}
+
+function hilbert3(x, y, z) {
+  const X = [x, y, z];
+  axesToTranspose(X, B3, 3);
+  let d = 0;
+  for (let j = 0; j < TOTAL_BITS; j++) d = (d << 1) | ((X[j % 3] >> (B3 - 1 - ((j / 3) | 0))) & 1);
+  return d;
+}
+
+function hilbert2inv(d) {
+  const Y = [0, 0];
+  for (let j = 0; j < TOTAL_BITS; j++) Y[j % 2] |= ((d >> (TOTAL_BITS - 1 - j)) & 1) << (B2 - 1 - (j >> 1));
+  transposeToAxes(Y, B2, 2);
+  return Y; // [px, py]
+}
+
+// voxel (x + 64*y + 4096*z)  ->  pixel (px + 512*py)
+const MAP = new Uint32Array(N3 * N3 * N3);
+for (let z = 0; z < N3; z++)
+  for (let y = 0; y < N3; y++)
+    for (let x = 0; x < N3; x++) {
+      const [px, py] = hilbert2inv(hilbert3(x, y, z));
+      MAP[x + N3 * y + N3 * N3 * z] = px + N2 * py;
+    }
+
+// ---------------------------------------------------------------------------
+// Game state (all coordinates in voxel units, cube is [0,64)^3)
+// ---------------------------------------------------------------------------
+const BALL_R = 3, BALL_HALO = 13;
+const BAT_HW = 9, BAT_T = 2, BAT_HALO = 9;   // bat: 18x18 square slab on the z=0 face
+const BALL_COLOR = [255, 150, 40];
+const BAT_COLOR = [40, 190, 255];
+const HALO_START = 0.55;                      // halo brightness right next to the core
+
+const ball = { x: 32, y: 32, z: 32, vx: 0, vy: 0, vz: 0, hidden: 0 };
+const bat = { x: 32, y: 32 };
+let speedMul = 1, paused = false;
+const BASE_SPEED = 24;          // voxels per second
+const BAT_SPEED = 55;
+
+function launch() {
+  ball.x = ball.y = ball.z = 32;
+  // random direction, heading away from the bat, with a decent z component
+  const a = Math.random() * Math.PI * 2;
+  const vz = 0.55 + Math.random() * 0.3;
+  const s = Math.sqrt(1 - vz * vz);
+  ball.vx = Math.cos(a) * s; ball.vy = Math.sin(a) * s; ball.vz = vz;
+}
+launch();
+
+const keys = new Set();
+addEventListener("keydown", e => {
+  const k = e.key.toLowerCase();
+  if (k === "r") document.body.classList.toggle("reveal"), resize();
+  else if (k === "h") document.body.classList.toggle("nohelp");
+  else if (k === " ") paused = !paused;
+  else if (k === "+" || k === "=") speedMul = Math.min(4, speedMul * 1.25);
+  else if (k === "-" || k === "_") speedMul = Math.max(0.2, speedMul / 1.25);
+  else keys.add(k);
+  if (k.startsWith("arrow") || k === " ") e.preventDefault();
+});
+addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
+addEventListener("blur", () => keys.clear());
+
+function normalize() {
+  const m = Math.hypot(ball.vx, ball.vy, ball.vz);
+  ball.vx /= m; ball.vy /= m; ball.vz /= m;
+  // keep the ball travelling along z, otherwise rallies stall
+  if (Math.abs(ball.vz) < 0.4) {
+    const sgn = Math.sign(ball.vz) || 1;
+    const k = Math.sqrt((1 - 0.16) / (ball.vx * ball.vx + ball.vy * ball.vy));
+    ball.vx *= k; ball.vy *= k; ball.vz = 0.4 * sgn;
+  }
+}
+
+function step(dt) {
+  // bat
+  let mx = 0, my = 0;
+  if (keys.has("arrowleft") || keys.has("a")) mx -= 1;
+  if (keys.has("arrowright") || keys.has("d")) mx += 1;
+  if (keys.has("arrowup") || keys.has("w")) my += 1;
+  if (keys.has("arrowdown") || keys.has("s")) my -= 1;
+  bat.x = Math.min(N3 - BAT_HW, Math.max(BAT_HW, bat.x + mx * BAT_SPEED * dt));
+  bat.y = Math.min(N3 - BAT_HW, Math.max(BAT_HW, bat.y + my * BAT_SPEED * dt));
+
+  if (ball.hidden > 0) { ball.hidden -= dt; if (ball.hidden <= 0) launch(); return; }
+
+  const sp = BASE_SPEED * speedMul * dt;
+  const prevZ = ball.z;
+  ball.x += ball.vx * sp; ball.y += ball.vy * sp; ball.z += ball.vz * sp;
+
+  if (ball.x < BALL_R) { ball.x = BALL_R; ball.vx = Math.abs(ball.vx); }
+  if (ball.x > N3 - BALL_R) { ball.x = N3 - BALL_R; ball.vx = -Math.abs(ball.vx); }
+  if (ball.y < BALL_R) { ball.y = BALL_R; ball.vy = Math.abs(ball.vy); }
+  if (ball.y > N3 - BALL_R) { ball.y = N3 - BALL_R; ball.vy = -Math.abs(ball.vy); }
+  if (ball.z > N3 - BALL_R) { ball.z = N3 - BALL_R; ball.vz = -Math.abs(ball.vz); }
+
+  // crossing the bat's front face
+  const face = BAT_T + BALL_R;
+  if (ball.vz < 0 && prevZ >= face && ball.z < face) {
+    const dx = ball.x - bat.x, dy = ball.y - bat.y;
+    const reach = BAT_HW + BALL_R + 1;            // generous: any overlap counts
+    if (Math.abs(dx) <= reach && Math.abs(dy) <= reach) {
+      ball.z = face;
+      ball.vz = Math.abs(ball.vz);
+      ball.vx += 0.5 * dx / reach;                // off-centre hits deflect, so you can aim
+      ball.vy += 0.5 * dy / reach;
+      normalize();
+    }
+  }
+  if (ball.z < -BALL_R) ball.hidden = 0.8;        // missed: ball vanishes, then relaunches
+}
+
+// ---------------------------------------------------------------------------
+// Hilbert screen
+// ---------------------------------------------------------------------------
+const screen = document.getElementById("screen");
+const sctx = screen.getContext("2d");
+const img = sctx.createImageData(N2, N2);
+const px = img.data;
+
+function falloff(d, core, halo) {
+  if (d <= core) return 1;
+  if (d >= core + halo) return 0;
+  const t = 1 - (d - core) / halo;
+  return HALO_START * t * t;
+}
+
+function addVoxel(x, y, z, k, c) {
+  const p = MAP[x + N3 * y + N3 * N3 * z] * 4;
+  px[p] += c[0] * k; px[p + 1] += c[1] * k; px[p + 2] += c[2] * k; px[p + 3] = 255;
+}
+
+function renderScreen() {
+  px.fill(0);
+
+  // bat + halo (distance to an axis-aligned slab)
+  {
+    const R = BAT_HW + BAT_HALO;
+    const x0 = Math.max(0, Math.floor(bat.x - R)), x1 = Math.min(N3 - 1, Math.ceil(bat.x + R));
+    const y0 = Math.max(0, Math.floor(bat.y - R)), y1 = Math.min(N3 - 1, Math.ceil(bat.y + R));
+    const z1 = Math.min(N3 - 1, Math.ceil(BAT_T + BAT_HALO));
+    for (let z = 0; z <= z1; z++) {
+      const dz = Math.max(0, z + 0.5 - BAT_T);
+      for (let y = y0; y <= y1; y++) {
+        const dy = Math.max(0, Math.abs(y + 0.5 - bat.y) - BAT_HW);
+        for (let x = x0; x <= x1; x++) {
+          const dx = Math.max(0, Math.abs(x + 0.5 - bat.x) - BAT_HW);
+          const k = falloff(Math.sqrt(dx * dx + dy * dy + dz * dz), 0, BAT_HALO);
+          if (k > 0) addVoxel(x, y, z, k, BAT_COLOR);
+        }
+      }
+    }
+  }
+
+  // ball + halo
+  if (ball.hidden <= 0) {
+    const R = BALL_R + BALL_HALO;
+    const x0 = Math.max(0, Math.floor(ball.x - R)), x1 = Math.min(N3 - 1, Math.ceil(ball.x + R));
+    const y0 = Math.max(0, Math.floor(ball.y - R)), y1 = Math.min(N3 - 1, Math.ceil(ball.y + R));
+    const z0 = Math.max(0, Math.floor(ball.z - R)), z1 = Math.min(N3 - 1, Math.ceil(ball.z + R));
+    for (let z = z0; z <= z1; z++) {
+      const dz = z + 0.5 - ball.z;
+      for (let y = y0; y <= y1; y++) {
+        const dy = y + 0.5 - ball.y;
+        for (let x = x0; x <= x1; x++) {
+          const dx = x + 0.5 - ball.x;
+          const k = falloff(Math.sqrt(dx * dx + dy * dy + dz * dz), BALL_R, BALL_HALO);
+          if (k > 0) addVoxel(x, y, z, k, BALL_COLOR);
+        }
+      }
+    }
+  }
+
+  sctx.putImageData(img, 0, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Reveal: the real 3D scene (drag to rotate)
+// ---------------------------------------------------------------------------
+const reveal = document.getElementById("reveal");
+const rctx = reveal.getContext("2d");
+let yaw = 0.45, pitch = 0.35;
+{
+  let drag = null;
+  reveal.addEventListener("pointerdown", e => { drag = [e.clientX, e.clientY]; reveal.setPointerCapture(e.pointerId); });
+  reveal.addEventListener("pointermove", e => {
+    if (!drag) return;
+    yaw += (e.clientX - drag[0]) * 0.01;
+    pitch = Math.max(-1.4, Math.min(1.4, pitch + (e.clientY - drag[1]) * 0.01));
+    drag = [e.clientX, e.clientY];
+  });
+  reveal.addEventListener("pointerup", () => drag = null);
+}
+
+function proj(x, y, z) {
+  const X = x - 32, Y = y - 32, Z = z - 32;
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const x1 = X * cy - Z * sy, z1 = X * sy + Z * cy;
+  const y2 = Y * cp - z1 * sp, z2 = Y * sp + z1 * cp;
+  const f = 560 / (z2 + 170);
+  return [256 + x1 * f, 256 - y2 * f, f, z2];
+}
+
+const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+
+function renderReveal() {
+  const c = rctx;
+  c.clearRect(0, 0, 512, 512);
+  c.lineWidth = 1;
+
+  // box
+  c.strokeStyle = "#3a4250";
+  const E = [0, N3];
+  c.beginPath();
+  for (const a of E) for (const b of E) {
+    let p = proj(0, a, b), q = proj(N3, a, b); c.moveTo(p[0], p[1]); c.lineTo(q[0], q[1]);
+    p = proj(a, 0, b); q = proj(a, N3, b); c.moveTo(p[0], p[1]); c.lineTo(q[0], q[1]);
+    p = proj(a, b, 0); q = proj(a, b, N3); c.moveTo(p[0], p[1]); c.lineTo(q[0], q[1]);
+  }
+  c.stroke();
+
+  const drawRing = (z, color) => {
+    c.strokeStyle = color; c.beginPath();
+    [[0, 0], [N3, 0], [N3, N3], [0, N3], [0, 0]].forEach(([x, y], i) => {
+      const p = proj(x, y, z); i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1]);
+    });
+    c.stroke();
+  };
+
+  const drawBat = () => {
+    c.fillStyle = rgba(BAT_COLOR, 0.55); c.strokeStyle = rgba(BAT_COLOR, 1);
+    c.beginPath();
+    [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([sx, sy], i) => {
+      const p = proj(bat.x + sx * BAT_HW, bat.y + sy * BAT_HW, BAT_T);
+      i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1]);
+    });
+    c.closePath(); c.fill(); c.stroke();
+  };
+
+  const drawBall = () => {
+    if (ball.hidden > 0) return;
+    drawRing(ball.z, rgba(BALL_COLOR, 0.35));       // depth marker on the walls
+    const [x, y, f] = proj(ball.x, ball.y, ball.z);
+    const g = c.createRadialGradient(x, y, 0, x, y, (BALL_R + BALL_HALO) * f);
+    const r0 = BALL_R / (BALL_R + BALL_HALO);
+    g.addColorStop(0, rgba(BALL_COLOR, 1));
+    g.addColorStop(r0, rgba(BALL_COLOR, 1));
+    g.addColorStop(r0 + 0.01, rgba(BALL_COLOR, 0.3));
+    g.addColorStop(1, rgba(BALL_COLOR, 0));
+    c.fillStyle = g;
+    c.beginPath(); c.arc(x, y, (BALL_R + BALL_HALO) * f, 0, Math.PI * 2); c.fill();
+  };
+
+  // painter's order: whichever is farther from the camera first
+  const ballDepth = proj(ball.x, ball.y, ball.z)[3], batDepth = proj(bat.x, bat.y, BAT_T)[3];
+  if (ballDepth > batDepth) { drawBall(); drawBat(); } else { drawBat(); drawBall(); }
+}
+
+// ---------------------------------------------------------------------------
+function resize() {
+  const panes = document.body.classList.contains("reveal") ? 2 : 1;
+  const avail = Math.min((innerWidth - 16 * (panes + 1)) / panes, innerHeight - 30);
+  const size = avail >= 1024 ? Math.floor(avail / 512) * 512 : Math.max(256, Math.floor(avail));
+  for (const cv of [screen, reveal]) cv.style.width = cv.style.height = size + "px";
+}
+addEventListener("resize", resize);
+resize();
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if (!paused) step(dt);
+  renderScreen();
+  if (document.body.classList.contains("reveal")) renderReveal();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
