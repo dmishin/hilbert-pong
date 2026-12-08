@@ -98,6 +98,45 @@ let speedMul = 1, paused = false;
 const BASE_SPEED = 24;          // voxels per second
 const BAT_SPEED = 55;
 
+// feedback
+const DANGER_COLOR = [255, 30, 20];
+const DANGER_DIST = 36;         // how far from the open face the halo starts to redden
+let ballFlash = 0;              // 1 right after a bounce, decays to 0
+let batFlash = 0;               // 1 right after bumping the edge, decays to 0
+let danger = 0;                 // 0..1, how close the ball is to escaping
+let pulsePhase = 0;
+let batBlocked = 0;             // bitmask of axes the bat is pushing against (1 = x, 2 = y)
+
+// ---------------------------------------------------------------------------
+// Sound
+// ---------------------------------------------------------------------------
+let audio = null;
+function ensureAudio() {
+  if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+  if (audio.state === "suspended") audio.resume();
+}
+function blip(freq, dur, type, gain, slideTo) {
+  if (!audio) return;
+  const t = audio.currentTime;
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t);
+  if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(gain, t + 0.005);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(audio.destination);
+  o.start(t); o.stop(t + dur + 0.02);
+}
+const sndWall = () => blip(520, 0.09, "sine", 0.25);
+const sndBat  = () => blip(880, 0.12, "triangle", 0.3, 1320);
+const sndBump = () => blip(130, 0.14, "square", 0.08, 70);
+
+function bounce(isBat) {
+  ballFlash = 1;
+  isBat ? sndBat() : sndWall();
+}
+
 function launch() {
   ball.x = ball.y = ball.z = 32;
   // random direction, heading away from the bat, with a decent z component
@@ -110,6 +149,7 @@ launch();
 
 const keys = new Set();
 addEventListener("keydown", e => {
+  ensureAudio();
   const k = e.key.toLowerCase();
   if (k === "r") document.body.classList.toggle("reveal"), resize();
   else if (k === "h") document.body.classList.toggle("nohelp");
@@ -140,20 +180,27 @@ function step(dt) {
   if (keys.has("arrowright") || keys.has("d")) mx += 1;
   if (keys.has("arrowup") || keys.has("w")) my += 1;
   if (keys.has("arrowdown") || keys.has("s")) my -= 1;
-  bat.x = Math.min(N3 - BAT_HW, Math.max(BAT_HW, bat.x + mx * BAT_SPEED * dt));
-  bat.y = Math.min(N3 - BAT_HW, Math.max(BAT_HW, bat.y + my * BAT_SPEED * dt));
+  const wantX = bat.x + mx * BAT_SPEED * dt, wantY = bat.y + my * BAT_SPEED * dt;
+  bat.x = Math.min(N3 - BAT_HW, Math.max(BAT_HW, wantX));
+  bat.y = Math.min(N3 - BAT_HW, Math.max(BAT_HW, wantY));
+  const blocked = (mx && bat.x !== wantX ? 1 : 0) | (my && bat.y !== wantY ? 2 : 0);
+  if (blocked & ~batBlocked) { batFlash = 1; sndBump(); }   // newly pushing against an edge
+  batBlocked = blocked;
 
-  if (ball.hidden > 0) { ball.hidden -= dt; if (ball.hidden <= 0) launch(); return; }
+  ballFlash = Math.max(0, ballFlash - dt / 0.25);
+  batFlash = Math.max(0, batFlash - dt / 0.3);
+
+  if (ball.hidden > 0) { danger = 0; ball.hidden -= dt; if (ball.hidden <= 0) launch(); return; }
 
   const sp = BASE_SPEED * speedMul * dt;
   const prevZ = ball.z;
   ball.x += ball.vx * sp; ball.y += ball.vy * sp; ball.z += ball.vz * sp;
 
-  if (ball.x < BALL_R) { ball.x = BALL_R; ball.vx = Math.abs(ball.vx); }
-  if (ball.x > N3 - BALL_R) { ball.x = N3 - BALL_R; ball.vx = -Math.abs(ball.vx); }
-  if (ball.y < BALL_R) { ball.y = BALL_R; ball.vy = Math.abs(ball.vy); }
-  if (ball.y > N3 - BALL_R) { ball.y = N3 - BALL_R; ball.vy = -Math.abs(ball.vy); }
-  if (ball.z > N3 - BALL_R) { ball.z = N3 - BALL_R; ball.vz = -Math.abs(ball.vz); }
+  if (ball.x < BALL_R) { ball.x = BALL_R; ball.vx = Math.abs(ball.vx); bounce(); }
+  if (ball.x > N3 - BALL_R) { ball.x = N3 - BALL_R; ball.vx = -Math.abs(ball.vx); bounce(); }
+  if (ball.y < BALL_R) { ball.y = BALL_R; ball.vy = Math.abs(ball.vy); bounce(); }
+  if (ball.y > N3 - BALL_R) { ball.y = N3 - BALL_R; ball.vy = -Math.abs(ball.vy); bounce(); }
+  if (ball.z > N3 - BALL_R) { ball.z = N3 - BALL_R; ball.vz = -Math.abs(ball.vz); bounce(); }
 
   // crossing the bat's front face
   const face = BAT_T + BALL_R;
@@ -166,10 +213,24 @@ function step(dt) {
       ball.vx += 0.5 * dx / reach;                // off-centre hits deflect, so you can aim
       ball.vy += 0.5 * dy / reach;
       normalize();
+      bounce(true);
     }
   }
   if (ball.z < -BALL_R) ball.hidden = 0.8;        // missed: ball vanishes, then relaunches
+
+  // danger: rises as the ball heads toward the open face; pulse speeds up with it
+  danger = ball.vz < 0 ? Math.min(1, Math.max(0, 1 - (ball.z - face) / DANGER_DIST)) : 0;
+  pulsePhase += 2 * Math.PI * (1.5 + 6 * danger) * dt;
 }
+
+// current halo look of the ball and bat
+function ballHalo() {
+  const pulse = 0.5 + 0.5 * Math.sin(pulsePhase);
+  const gain = (1 + 0.8 * ballFlash) * (1 - 0.6 * danger + danger * pulse);
+  const color = BALL_COLOR.map((c, i) => c + (DANGER_COLOR[i] - c) * danger);
+  return { gain, color };
+}
+const batGain = () => 1 + 1.3 * batFlash;
 
 // ---------------------------------------------------------------------------
 // Hilbert screen
@@ -196,6 +257,7 @@ function renderScreen() {
 
   // bat + halo (distance to an axis-aligned slab)
   {
+    const bg = batGain();
     const R = BAT_HW + BAT_HALO;
     const x0 = Math.max(0, Math.floor(bat.x - R)), x1 = Math.min(N3 - 1, Math.ceil(bat.x + R));
     const y0 = Math.max(0, Math.floor(bat.y - R)), y1 = Math.min(N3 - 1, Math.ceil(bat.y + R));
@@ -207,7 +269,7 @@ function renderScreen() {
         for (let x = x0; x <= x1; x++) {
           const dx = Math.max(0, Math.abs(x + 0.5 - bat.x) - BAT_HW);
           const k = falloff(Math.sqrt(dx * dx + dy * dy + dz * dz), 0, BAT_HALO);
-          if (k > 0) addVoxel(x, y, z, k, BAT_COLOR);
+          if (k > 0) addVoxel(x, y, z, k * bg, BAT_COLOR);
         }
       }
     }
@@ -215,6 +277,7 @@ function renderScreen() {
 
   // ball + halo
   if (ball.hidden <= 0) {
+    const { gain, color } = ballHalo();
     const R = BALL_R + BALL_HALO;
     const x0 = Math.max(0, Math.floor(ball.x - R)), x1 = Math.min(N3 - 1, Math.ceil(ball.x + R));
     const y0 = Math.max(0, Math.floor(ball.y - R)), y1 = Math.min(N3 - 1, Math.ceil(ball.y + R));
@@ -225,8 +288,12 @@ function renderScreen() {
         const dy = y + 0.5 - ball.y;
         for (let x = x0; x <= x1; x++) {
           const dx = x + 0.5 - ball.x;
-          const k = falloff(Math.sqrt(dx * dx + dy * dy + dz * dz), BALL_R, BALL_HALO);
-          if (k > 0) addVoxel(x, y, z, k, BALL_COLOR);
+          const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          if (d <= BALL_R) addVoxel(x, y, z, 1, BALL_COLOR);               // core stays steady
+          else {
+            const k = falloff(d, BALL_R, BALL_HALO);
+            if (k > 0) addVoxel(x, y, z, k * gain, color);
+          }
         }
       }
     }
@@ -289,7 +356,7 @@ function renderReveal() {
   };
 
   const drawBat = () => {
-    c.fillStyle = rgba(BAT_COLOR, 0.55); c.strokeStyle = rgba(BAT_COLOR, 1);
+    c.fillStyle = rgba(BAT_COLOR, Math.min(1, 0.55 * batGain())); c.strokeStyle = rgba(BAT_COLOR, 1);
     c.beginPath();
     [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([sx, sy], i) => {
       const p = proj(bat.x + sx * BAT_HW, bat.y + sy * BAT_HW, BAT_T);
@@ -302,12 +369,14 @@ function renderReveal() {
     if (ball.hidden > 0) return;
     drawRing(ball.z, rgba(BALL_COLOR, 0.35));       // depth marker on the walls
     const [x, y, f] = proj(ball.x, ball.y, ball.z);
+    const { gain, color } = ballHalo();
+    const hc = color.map(Math.round);
     const g = c.createRadialGradient(x, y, 0, x, y, (BALL_R + BALL_HALO) * f);
     const r0 = BALL_R / (BALL_R + BALL_HALO);
     g.addColorStop(0, rgba(BALL_COLOR, 1));
     g.addColorStop(r0, rgba(BALL_COLOR, 1));
-    g.addColorStop(r0 + 0.01, rgba(BALL_COLOR, 0.3));
-    g.addColorStop(1, rgba(BALL_COLOR, 0));
+    g.addColorStop(r0 + 0.01, rgba(hc, Math.min(1, 0.3 * gain)));
+    g.addColorStop(1, rgba(hc, 0));
     c.fillStyle = g;
     c.beginPath(); c.arc(x, y, (BALL_R + BALL_HALO) * f, 0, Math.PI * 2); c.fill();
   };
