@@ -10,6 +10,9 @@
   #reveal { display: none; background: #06080c; cursor: grab; image-rendering: auto; }
   body.reveal #reveal { display: block; }
   #stats { position: fixed; top: 8px; left: 0; right: 0; text-align: center; color: #777; font-size: 14px; font-variant-numeric: tabular-nums; pointer-events: none; }
+  #stats b { color: #bbb; font-weight: 600; }
+  #reset { pointer-events: auto; margin-left: 14px; font: inherit; font-size: 12px; color: #888; background: #111; border: 1px solid #333; border-radius: 4px; padding: 1px 8px; cursor: pointer; }
+  #reset:hover { color: #ccc; border-color: #555; }
   #help { position: fixed; bottom: 6px; left: 0; right: 0; text-align: center; pointer-events: none; }
   body.nohelp #help { display: none; }
 </style>
@@ -19,8 +22,8 @@
   <canvas id="screen" width="512" height="512"></canvas>
   <canvas id="reveal" width="512" height="512"></canvas>
 </div>
-<div id="stats"></div>
-<div id="help">arrows / WASD: move bat &nbsp;·&nbsp; R: reveal 3D &nbsp;·&nbsp; Space: pause &nbsp;·&nbsp; + / −: speed &nbsp;·&nbsp; H: hide this</div>
+<div id="stats"><span id="counts"></span><button id="reset" tabindex="-1" title="Reset score (C)">reset</button></div>
+<div id="help">arrows / WASD: move bat &nbsp;·&nbsp; R: reveal 3D &nbsp;·&nbsp; Space: pause &nbsp;·&nbsp; + / −: speed &nbsp;·&nbsp; C: reset score &nbsp;·&nbsp; H: hide this</div>
 <script>
 "use strict";
 
@@ -134,6 +137,9 @@ const sndWall = () => blip(520, 0.09, "sine", 0.25);
 const sndBat  = () => blip(880, 0.12, "triangle", 0.3, 1320);
 const sndBump = () => blip(130, 0.14, "square", 0.08, 70);
 const sndLost = () => blip(420, 0.6, "sawtooth", 0.12, 60);
+function sndReset() {
+  [1320, 990, 740, 495].forEach((f, i) => setTimeout(() => blip(f, 0.09, "triangle", 0.18), i * 60));
+}
 function sndSpawn() {
   blip(660, 0.12, "sine", 0.2);
   setTimeout(() => blip(990, 0.18, "sine", 0.2), 90);
@@ -146,8 +152,20 @@ function bounce(isBat) {
 
 let games = 0, hits = 0;
 function updateStats() {
-  document.getElementById("stats").textContent = `games ${games}   ·   bounces ${hits}`;
+  const score = games ? Math.round(1000 * hits / games) : 0;
+  document.getElementById("counts").innerHTML =
+    `games ${games} &nbsp;·&nbsp; bounces ${hits} &nbsp;·&nbsp; score <b>${score}</b>`;
 }
+
+function resetScore() {
+  ensureAudio();
+  games = 0; hits = 0; updateStats();
+  sndReset();
+  ball.hidden = 0.9;              // current ball is withdrawn; the next one is game 1
+}
+const resetBtn = document.getElementById("reset");
+resetBtn.addEventListener("mousedown", e => e.preventDefault());   // never take keyboard focus
+resetBtn.addEventListener("click", resetScore);
 
 function launch() {
   games++; updateStats();
@@ -167,6 +185,7 @@ addEventListener("keydown", e => {
   const k = e.key.toLowerCase();
   if (k === "r") document.body.classList.toggle("reveal"), resize();
   else if (k === "h") document.body.classList.toggle("nohelp");
+  else if (k === "c" && !e.repeat) resetScore();
   else if (k === " ") paused = !paused;
   else if (k === "+" || k === "=") speedMul = Math.min(4, speedMul * 1.25);
   else if (k === "-" || k === "_") speedMul = Math.max(0.2, speedMul / 1.25);
