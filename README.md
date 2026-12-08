@@ -22,7 +22,7 @@ I'd wanted to try this for a long time, and recent AI coding tools finally made 
 
 On a phone, drag on the pad below the screen and use the buttons.
 
-The "what is it?" page has a short animation showing how the cube is folded onto the screen.
+The "What is this?" page has a short animation showing how the cube is folded onto the screen.
 
 ## Running locally
 
