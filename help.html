@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hilbert Pong: what is it?</title>
+<style>
+  html { background: #fff; }
+  body { max-width: 680px; margin: 0 auto; padding: 28px 20px 60px; color: #222; font: 16px/1.55 Georgia, "Times New Roman", serif; }
+  h1 { font: 600 28px system-ui, sans-serif; margin: 0 0 6px; }
+  h2 { font: 600 17px system-ui, sans-serif; margin: 26px 0 4px; }
+  .lead { color: #555; margin: 0 0 20px; }
+  figure { margin: 0 0 8px; }
+  #anim { display: block; width: 100%; max-width: 560px; aspect-ratio: 1; margin: 0 auto; border: 1px solid #e4e4e4; border-radius: 6px; }
+  figcaption { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; max-width: 560px; margin: 8px auto 0; font: 14px system-ui, sans-serif; color: #444; min-height: 2.6em; }
+  #pause { font: 13px system-ui, sans-serif; padding: 3px 12px; border: 1px solid #ccc; border-radius: 4px; background: #f7f7f7; cursor: pointer; flex: none; }
+  .note { font: 13px system-ui, sans-serif; color: #888; text-align: center; margin: 2px 0 0; }
+  a { color: #1f5fd6; }
+  .back { font: 15px system-ui, sans-serif; display: inline-block; margin-top: 24px; }
+</style>
+</head>
+<body>
+
+<h1>Hilbert Pong: what is it?</h1>
+<p class="lead">It's ordinary 3D pong, played inside a cube. The trick is how the cube is shown: it's scrambled onto a flat square in a fixed, structured way.</p>
+
+<figure>
+  <canvas id="anim"></canvas>
+  <figcaption><span id="caption"></span><button id="pause">pause</button></figcaption>
+</figure>
+<p class="note">The animation uses a coarse 16×16×16 cube unfolded into 64×64 cells; the game uses 64×64×64 unfolded into 512×512.</p>
+
+<h2>Same number of cells</h2>
+<p>The game's cube is 64×64×64 = 262,144 small cells. The screen is 512×512 = 262,144 pixels. So each cell of the cube can get exactly one pixel of its own. The question is <em>which</em> one.</p>
+
+<h2>A path through every cell</h2>
+<p>A <em>Hilbert curve</em> is a single path that visits every cell of the cube exactly once, always stepping to a neighbouring cell. It's built recursively: the cube is split into eight smaller cubes, the path walks through them one after another, and inside each one it does the same thing again at a smaller scale. A 2D Hilbert curve does the same for a square.</p>
+
+<h2>The mapping</h2>
+<p>Number the cells along the 3D curve: 0, 1, 2, … Number the pixels along the 2D curve the same way. Then cell number <em>n</em> is drawn at pixel number <em>n</em>. That's the whole trick: the curve is "unfolded" from the cube into the square, keeping its order.</p>
+
+<h2>What survives</h2>
+<p>Cells that are close <em>along the curve</em> stay close on screen, so a small movement usually changes only a small patch of the picture. The structure survives too: each eighth of the cube lands in one 2:1 block of the screen, each eighth of that in a smaller block, and so on down.</p>
+
+<h2>What tears</h2>
+<p>Cells that are close <em>in space</em> can be far apart along the curve. So the ball doesn't show up as one round spot but as several clumps, and they can jump across the screen when the ball crosses one of the cube's middle planes. The tears are always in the same places, though. Nothing is random, so the picture can, in principle, be learned.</p>
+
+<a class="back" href="index.html">← back to the game</a>
+
+<script>
+"use strict";
+
+// ---------------------------------------------------------------------------
+// Hilbert curves (John Skilling, "Programming the Hilbert curve", 2004),
+// for any number of dimensions n and bits per axis b.
+// ---------------------------------------------------------------------------
+function transposeToAxes(X, b, n) {
+  const N = 2 << (b - 1);
+  let t = X[n - 1] >> 1;
+  for (let i = n - 1; i > 0; i--) X[i] ^= X[i - 1];
+  X[0] ^= t;
+  for (let Q = 2; Q !== N; Q <<= 1) {
+    const P = Q - 1;
+    for (let i = n - 1; i >= 0; i--) {
+      if (X[i] & Q) X[0] ^= P;
+      else { t = (X[0] ^ X[i]) & P; X[0] ^= t; X[i] ^= t; }
+    }
+  }
+  return X;
+}
+
+// index along the curve -> cell coordinates
+function hilbertPoint(index, b, n) {
+  const X = new Array(n).fill(0);
+  const bits = b * n;
+  for (let j = 0; j < bits; j++) X[j % n] |= ((index >> (bits - 1 - j)) & 1) << (b - 1 - Math.floor(j / n));
+  return transposeToAxes(X, b, n);
+}
+
+// 3D order 4 (16^3 cells) and 2D order 6 (64^2 cells): both 4096 points
+const COUNT = 4096;
+const SQ = 1.35;          // the flat square is drawn a bit larger than the cube face
+const P3 = [], P2 = [];
+for (let i = 0; i < COUNT; i++) {
+  const [x, y, z] = hilbertPoint(i, 4, 3);
+  P3.push([(x + 0.5) / 16, (y + 0.5) / 16, (z + 0.5) / 16]);
+  const [u, v] = hilbertPoint(i, 6, 2);
+  P2.push([0.5 + SQ * ((u + 0.5) / 64 - 0.5), 0.5 + SQ * ((v + 0.5) / 64 - 0.5), 0.5]);   // square in the middle plane
+}
+
+// ---------------------------------------------------------------------------
+// Ball
+// ---------------------------------------------------------------------------
+const R = 0.22, BALL_SPEED = 0.28;
+const ball = { p: [0.5, 0.5, 0.5], v: [0.62, 0.45, 0.64] };
+{ const m = Math.hypot(...ball.v); ball.v = ball.v.map(c => c / m * BALL_SPEED); }
+function moveBall(dt) {
+  for (let a = 0; a < 3; a++) {
+    ball.p[a] += ball.v[a] * dt;
+    if (ball.p[a] < R) { ball.p[a] = R; ball.v[a] = Math.abs(ball.v[a]); }
+    if (ball.p[a] > 1 - R) { ball.p[a] = 1 - R; ball.v[a] = -Math.abs(ball.v[a]); }
+  }
+}
+const inside = q => (q[0] - ball.p[0]) ** 2 + (q[1] - ball.p[1]) ** 2 + (q[2] - ball.p[2]) ** 2 < R * R;
+
+// ---------------------------------------------------------------------------
+// Timeline (seconds in a 24 s loop)
+// ---------------------------------------------------------------------------
+const LOOP = 24;
+const clamp01 = v => Math.max(0, Math.min(1, v));
+const smooth = v => { v = clamp01(v); return v * v * (3 - 2 * v); };
+const ramp = (t, a, b) => smooth((t - a) / (b - a));
+
+function stage(t) {
+  const curve = ramp(t, 4, 5.5) * (1 - ramp(t, 21, 22.5));       // curve visibility
+  const morph = t < 15 ? ramp(t, 9, 13) : 1 - ramp(t, 17, 21);    // 0 = in the cube, 1 = flat square
+  return { curve, ball: 1 - curve, morph, wobble: 1 - morph };
+}
+
+const CAPTIONS = [
+  [4,  "1 · A ball bouncing inside a cube."],
+  [9,  "2 · A Hilbert curve visits every cell of the cube, one neighbour at a time. Cells inside the ball are blue."],
+  [13, "3 · Keep the order, and unfold the curve into a square…"],
+  [17, "4 · …this flat picture is what the player sees. The blue cells are the ball."],
+  [21, "5 · Folding back into the cube."],
+  [24, "6 · And it's just a ball again."],
+];
+
+// ---------------------------------------------------------------------------
+// Drawing
+// ---------------------------------------------------------------------------
+const canvas = document.getElementById("anim");
+const ctx = canvas.getContext("2d");
+let W = 560;
+function fit() {
+  const dpr = window.devicePixelRatio || 1;
+  W = canvas.clientWidth || 560;
+  canvas.width = Math.round(W * dpr); canvas.height = Math.round(W * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+addEventListener("resize", fit);
+fit();
+
+let yaw = 0, pitch = 0;
+function proj(q) {
+  const X = q[0] - 0.5, Y = q[1] - 0.5, Z = q[2] - 0.5;
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const x1 = X * cy - Z * sy, z1 = X * sy + Z * cy;
+  const y2 = Y * cp - z1 * sp, z2 = Y * sp + z1 * cp;
+  const f = (W * 1.7) / (z2 + 3.4);
+  return [W / 2 + x1 * f, W / 2 - y2 * f, f];
+}
+
+const BLUE = "31, 95, 230";
+let T = 0;              // position in the loop; can be set from the console for testing
+let paused = false;
+
+function draw() {
+  const s = stage(T);
+  const w = 2 * Math.PI * T / 8;
+  yaw = s.wobble * (0.55 + 0.28 * Math.sin(w));
+  pitch = s.wobble * (0.32 + 0.12 * Math.cos(w));
+
+  ctx.clearRect(0, 0, W, W);
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+
+  // cube wireframe (fades as the curve flattens)
+  const cubeA = 0.55 * (1 - s.morph);
+  if (cubeA > 0.01) {
+    ctx.strokeStyle = `rgba(0,0,0,${cubeA})`; ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    for (const a of [0, 1]) for (const b of [0, 1]) {
+      for (const [p, q] of [[[0, a, b], [1, a, b]], [[a, 0, b], [a, 1, b]], [[a, b, 0], [a, b, 1]]]) {
+        const P = proj(p), Q = proj(q); ctx.moveTo(P[0], P[1]); ctx.lineTo(Q[0], Q[1]);
+      }
+    }
+    ctx.stroke();
+  }
+
+  // square outline once the curve is flat
+  if (s.morph > 0.01 && s.curve > 0.01) {
+    ctx.strokeStyle = `rgba(0,0,0,${0.35 * s.morph * s.curve})`; ctx.lineWidth = 1;
+    ctx.beginPath();
+    [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]].forEach(([x, y], i) => {
+      const P = proj([0.5 + SQ * (x - 0.5), 0.5 + SQ * (y - 0.5), 0.5]); i ? ctx.lineTo(P[0], P[1]) : ctx.moveTo(P[0], P[1]);
+    });
+    ctx.stroke();
+  }
+
+  // the curve: black outside the ball, blue inside; points move from P3 to P2
+  if (s.curve > 0.01) {
+    const m = s.morph;
+    const pts = new Array(COUNT), blue = new Uint8Array(COUNT);
+    for (let i = 0; i < COUNT; i++) {
+      const a = P3[i], b = P2[i];
+      pts[i] = proj([a[0] + (b[0] - a[0]) * m, a[1] + (b[1] - a[1]) * m, a[2] + (b[2] - a[2]) * m]);
+      blue[i] = inside(a);            // colour always comes from the cell's place in the cube
+    }
+    const width = 1.3 - 0.4 * m;
+    for (const isBlue of [0, 1]) {
+      ctx.beginPath();
+      for (let i = 0; i < COUNT - 1; i++) {
+        if ((blue[i] && blue[i + 1] ? 1 : 0) !== isBlue) continue;
+        ctx.moveTo(pts[i][0], pts[i][1]); ctx.lineTo(pts[i + 1][0], pts[i + 1][1]);
+      }
+      if (isBlue) { ctx.strokeStyle = `rgba(${BLUE},${s.curve})`; ctx.lineWidth = width + 1.6; }
+      else        { ctx.strokeStyle = `rgba(0,0,0,${0.62 * s.curve})`; ctx.lineWidth = width; }
+      ctx.stroke();
+    }
+  }
+
+  // the ball itself
+  if (s.ball > 0.01) {
+    const [x, y, f] = proj(ball.p);
+    const r = R * f;
+    const g = ctx.createRadialGradient(x - r * 0.35, y - r * 0.35, r * 0.1, x, y, r);
+    g.addColorStop(0, `rgba(140,180,255,${s.ball})`);
+    g.addColorStop(1, `rgba(${BLUE},${s.ball})`);
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.fill();
+  }
+
+  const cap = CAPTIONS.find(([end]) => T < end)[1];
+  const capEl = document.getElementById("caption");
+  if (capEl.textContent !== cap) capEl.textContent = cap;
+}
+
+const pauseBtn = document.getElementById("pause");
+function togglePause() { paused = !paused; pauseBtn.textContent = paused ? "play" : "pause"; }
+pauseBtn.addEventListener("click", togglePause);
+addEventListener("keydown", e => { if (e.key === " ") { e.preventDefault(); togglePause(); } });
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if (!paused) { T = (T + dt) % LOOP; moveBall(dt); }
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
