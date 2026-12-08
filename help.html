@@ -27,7 +27,7 @@
   <canvas id="anim"></canvas>
   <figcaption><span id="caption"></span><button id="pause">pause</button></figcaption>
 </figure>
-<p class="note">The animation uses a coarse 16×16×16 cube unfolded into 64×64 cells; the game uses 64×64×64 unfolded into 512×512.</p>
+<p class="note">The animation uses a coarse 8×8×8 cube (512 cells), which unfolds into a 32×16 rectangle; the game uses 64×64×64 unfolded into a 512×512 square.</p>
 
 <h2>Same number of cells</h2>
 <p>The game's cube is 64×64×64 = 262,144 small cells. The screen is 512×512 = 262,144 pixels. So each cell of the cube can get exactly one pixel of its own. The question is <em>which</em> one.</p>
@@ -76,16 +76,23 @@ function hilbertPoint(index, b, n) {
   return transposeToAxes(X, b, n);
 }
 
-// 3D order 4 (16^3 cells) and 2D order 6 (64^2 cells): both 4096 points
-const COUNT = 4096;
-const SQ = 1.35;          // the flat square is drawn a bit larger than the cube face
-const P3 = [], P2 = [];
+// 3D order 3: 8^3 = 512 cells. 512 isn't a square number, so the flat side is
+// the first half of a 2D order-5 curve: a 32x16 rectangle, the same 2:1 block
+// that each eighth of the game's cube becomes.
+const COUNT = 512;
+const LONG = 1.5;         // the flat rectangle's long side, in cube widths
+const P3 = [], UV = [];
 for (let i = 0; i < COUNT; i++) {
-  const [x, y, z] = hilbertPoint(i, 4, 3);
-  P3.push([(x + 0.5) / 16, (y + 0.5) / 16, (z + 0.5) / 16]);
-  const [u, v] = hilbertPoint(i, 6, 2);
-  P2.push([0.5 + SQ * ((u + 0.5) / 64 - 0.5), 0.5 + SQ * ((v + 0.5) / 64 - 0.5), 0.5]);   // square in the middle plane
+  const [x, y, z] = hilbertPoint(i, 3, 3);
+  P3.push([(x + 0.5) / 8, (y + 0.5) / 8, (z + 0.5) / 8]);
+  UV.push(hilbertPoint(i, 5, 2));
 }
+// fit the rectangle, centred, into the cube's middle plane
+const minU = Math.min(...UV.map(p => p[0])), maxU = Math.max(...UV.map(p => p[0]));
+const minV = Math.min(...UV.map(p => p[1])), maxV = Math.max(...UV.map(p => p[1]));
+const CELL = LONG / Math.max(maxU - minU + 1, maxV - minV + 1);
+const RECT_W = (maxU - minU + 1) * CELL, RECT_H = (maxV - minV + 1) * CELL;
+const P2 = UV.map(([u, v]) => [0.5 - RECT_W / 2 + (u - minU + 0.5) * CELL, 0.5 - RECT_H / 2 + (v - minV + 0.5) * CELL, 0.5]);
 
 // ---------------------------------------------------------------------------
 // Ball
@@ -119,7 +126,7 @@ function stage(t) {
 const CAPTIONS = [
   [4,  "1 · A ball bouncing inside a cube."],
   [9,  "2 · A Hilbert curve visits every cell of the cube, one neighbour at a time. Cells inside the ball are blue."],
-  [13, "3 · Keep the order, and unfold the curve into a square…"],
+  [13, "3 · Keep the order, and unfold the curve flat…"],
   [17, "4 · …this flat picture is what the player sees. The blue cells are the ball."],
   [21, "5 · Folding back into the cube."],
   [24, "6 · And it's just a ball again."],
@@ -181,7 +188,7 @@ function draw() {
     ctx.strokeStyle = `rgba(0,0,0,${0.35 * s.morph * s.curve})`; ctx.lineWidth = 1;
     ctx.beginPath();
     [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]].forEach(([x, y], i) => {
-      const P = proj([0.5 + SQ * (x - 0.5), 0.5 + SQ * (y - 0.5), 0.5]); i ? ctx.lineTo(P[0], P[1]) : ctx.moveTo(P[0], P[1]);
+      const P = proj([0.5 + RECT_W * (x - 0.5), 0.5 + RECT_H * (y - 0.5), 0.5]); i ? ctx.lineTo(P[0], P[1]) : ctx.moveTo(P[0], P[1]);
     });
     ctx.stroke();
   }
@@ -195,11 +202,11 @@ function draw() {
       pts[i] = proj([a[0] + (b[0] - a[0]) * m, a[1] + (b[1] - a[1]) * m, a[2] + (b[2] - a[2]) * m]);
       blue[i] = inside(a);            // colour always comes from the cell's place in the cube
     }
-    const width = 1.3 - 0.4 * m;
+    const width = 1.9 - 0.5 * m;
     for (const isBlue of [0, 1]) {
       ctx.beginPath();
       for (let i = 0; i < COUNT - 1; i++) {
-        if ((blue[i] && blue[i + 1] ? 1 : 0) !== isBlue) continue;
+        if ((blue[i] || blue[i + 1] ? 1 : 0) !== isBlue) continue;   // a segment touching the ball is blue
         ctx.moveTo(pts[i][0], pts[i][1]); ctx.lineTo(pts[i + 1][0], pts[i + 1][1]);
       }
       if (isBlue) { ctx.strokeStyle = `rgba(${BLUE},${s.curve})`; ctx.lineWidth = width + 1.6; }
