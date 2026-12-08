@@ -14,13 +14,16 @@
   #hud b { color: #ddd; font-weight: 600; }
   #hud .lives { color: #e66; }
   #hud .wide { color: #4bd; }
-  #notes { position: fixed; top: 34px; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; pointer-events: none; }
+  #hud .revealed { color: #fb4; font-size: 11px; font-weight: 700; letter-spacing: .12em; border: 1px solid #a73; border-radius: 3px; padding: 0 5px; margin-left: 10px; vertical-align: 2px; }
+  #hud2 { position: fixed; top: 28px; left: 0; right: 0; text-align: center; color: #666; font-size: 11px; font-variant-numeric: tabular-nums; pointer-events: none; }
+  #notes { position: fixed; top: 48px; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; pointer-events: none; }
   .note { font-size: 16px; font-weight: 700; text-shadow: 0 0 6px #000, 0 0 2px #000; animation: note 1.6s ease-out forwards; }
   .note.score { color: #eee; }
   .note.prize { color: #7f8; }
   .note.good  { color: #7f8; }
   .note.bad   { color: #f55; }
   .note.dim   { color: #888; }
+  .note.reveal { color: #fb4; }
   @keyframes note {
     0%   { opacity: 0; transform: translateY(6px) scale(.9); }
     10%  { opacity: 1; transform: translateY(0) scale(1.08); }
@@ -39,6 +42,8 @@
   #over h1 { margin: 0 0 14px; font-size: 26px; color: #eee; letter-spacing: .08em; }
   #over .big { font-size: 34px; color: #fff; font-weight: 700; }
   #over .new { color: #fd5; font-weight: 700; margin-top: 6px; }
+  #over .small { font-size: 13px; color: #888; margin-top: 2px; }
+  #over .revealedNote { color: #fb4; font-size: 13px; margin-top: 8px; }
   #over button { margin-top: 18px; font-size: 14px; padding: 5px 16px; }
 
   #help { position: fixed; bottom: 6px; left: 0; right: 0; text-align: center; pointer-events: none; }
@@ -51,11 +56,14 @@
   <canvas id="reveal" width="512" height="512"></canvas>
 </div>
 <div id="hud"><span id="stats"></span><button id="endBtn" tabindex="-1" title="End game (Esc)">end game</button><a id="helpBtn" class="btn" href="help.html" target="_blank" tabindex="-1">what is it?</a></div>
+<div id="hud2"></div>
 <div id="notes"></div>
 <div id="over"><div class="box">
   <h1>GAME OVER</h1>
   <div>score</div><div class="big" id="finalScore">0</div>
-  <div style="margin-top:10px">high score <b id="finalBest">0</b></div>
+  <div class="revealedNote" id="revealedNote">you used reveal: this game counts as revealed</div>
+  <div style="margin-top:14px">high score <b id="finalBest">0</b></div>
+  <div class="small">revealed <span id="finalBestRevealed">0</span></div>
   <div class="new" id="newBest">new high score!</div>
   <button id="againBtn" tabindex="-1">play again (Enter)</button>
 </div></div>
@@ -151,7 +159,8 @@ const HALO_START = 0.55;         // halo brightness right next to a core
 const DANGER_DIST = 36;          // how far from the open face an aura starts to redden
 const BLOCK_PULSE_PERIOD = 4;    // seconds for blue -> green -> blue
 
-const HS_KEY = "hilbertPong.highScore";
+const HS_KEY = "hilbertPong.highScore";                   // games played without reveal
+const HS_KEY_REVEALED = "hilbertPong.highScoreRevealed";  // games where reveal was used
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -225,8 +234,13 @@ const bat = { x: 32, y: 32, hw: BAT_HW_NORMAL, flash: 0, blocked: 0, wide: 0 };
 let blocks = [], prizes = [];
 let score = 0, lives = START_LIVES, over = false, secondAcc = 0, clock = 0;
 let speedMul = 1, paused = false;
-let highScore = 0;
-try { highScore = +localStorage.getItem(HS_KEY) || 0; } catch (e) {}
+let highScore = 0, highScoreRevealed = 0;
+try {
+  highScore = +localStorage.getItem(HS_KEY) || 0;
+  highScoreRevealed = +localStorage.getItem(HS_KEY_REVEALED) || 0;
+} catch (e) {}
+let revealed = false;        // did the player look at the 3D view during this game?
+const revealOpen = () => document.body.classList.contains("reveal");
 
 function launch() {
   ball.x = ball.y = ball.z = 32;
@@ -256,6 +270,7 @@ function spawnBlock() {
 
 function newGame() {
   score = 0; lives = START_LIVES; over = false; secondAcc = 0;
+  revealed = revealOpen();   // starting with the 3D view open counts too
   blocks = []; prizes = [];
   for (let i = 0; i < BLOCK_COUNT; i++) spawnBlock();
   bat.x = bat.y = 32; bat.hw = BAT_HW_NORMAL; bat.wide = 0;
@@ -268,13 +283,16 @@ function gameOver() {
   over = true;
   prizes = [];
   ball.hidden = 0;
-  const isNew = score > highScore;
+  const isNew = score > (revealed ? highScoreRevealed : highScore);
   if (isNew) {
-    highScore = score;
-    try { localStorage.setItem(HS_KEY, String(highScore)); } catch (e) {}
+    if (revealed) highScoreRevealed = score; else highScore = score;
+    try { localStorage.setItem(revealed ? HS_KEY_REVEALED : HS_KEY, String(score)); } catch (e) {}
   }
   document.getElementById("finalScore").textContent = score;
   document.getElementById("finalBest").textContent = highScore;
+  document.getElementById("finalBestRevealed").textContent = highScoreRevealed;
+  document.getElementById("revealedNote").style.display = revealed ? "" : "none";
+  document.getElementById("newBest").textContent = revealed ? "new revealed high score!" : "new high score!";
   document.getElementById("newBest").style.display = isNew ? "" : "none";
   document.body.classList.add("over");
   snd.gameOver();
@@ -299,7 +317,10 @@ const keys = new Set();
 addEventListener("keydown", e => {
   ensureAudio();
   const k = e.key.toLowerCase();
-  if (k === "r") { document.body.classList.toggle("reveal"); resize(); }
+  if (k === "r") {
+    document.body.classList.toggle("reveal"); resize();
+    if (revealOpen() && !over && !revealed) { revealed = true; notify("revealed", "reveal"); }
+  }
   else if (k === "h") document.body.classList.toggle("nohelp");
   else if (k === " ") { if (!over) paused = !paused; }
   else if (k === "+" || k === "=") speedMul = Math.min(4, speedMul * 1.25);
@@ -672,12 +693,16 @@ function renderReveal() {
 // HUD
 // ---------------------------------------------------------------------------
 const statsEl = document.getElementById("stats");
+const hud2El = document.getElementById("hud2");
 let lastHud = "";
 function renderHud() {
   let s = `score <b>${score}</b> &nbsp;·&nbsp; lives <b class="lives">${lives}</b> &nbsp;·&nbsp; best ${highScore}`;
+  if (revealed && !over) s += `<span class="revealed">REVEALED</span>`;
   if (bat.wide > 0) s += ` &nbsp;·&nbsp; <span class="wide">wide bat ${Math.ceil(bat.wide)}s</span>`;
   if (paused && !over) s += ` &nbsp;·&nbsp; paused`;
   if (s !== lastHud) { statsEl.innerHTML = s; lastHud = s; }
+  const s2 = `revealed best ${highScoreRevealed}`;
+  if (hud2El.textContent !== s2) hud2El.textContent = s2;
 }
 
 // ---------------------------------------------------------------------------
