@@ -27,7 +27,7 @@
   <canvas id="anim"></canvas>
   <figcaption><span id="caption"></span><button id="pause">pause</button></figcaption>
 </figure>
-<p class="note">The animation uses a coarse 8×8×8 cube (512 cells), which unfolds into a 32×16 rectangle; the game uses 64×64×64 unfolded into a 512×512 square.</p>
+<p class="note">The animation uses a coarse 8×8×8 cube (512 cells, two points per cell along the curve), which unfolds into a 32×32 square; the game uses 64×64×64 unfolded into 512×512.</p>
 
 <h2>Same number of cells</h2>
 <p>The game's cube is 64×64×64 = 262,144 small cells. The screen is 512×512 = 262,144 pixels. So each cell of the cube can get exactly one pixel of its own. The question is <em>which</em> one.</p>
@@ -76,23 +76,30 @@ function hilbertPoint(index, b, n) {
   return transposeToAxes(X, b, n);
 }
 
-// 3D order 3: 8^3 = 512 cells. 512 isn't a square number, so the flat side is
-// the first half of a 2D order-5 curve: a 32x16 rectangle, the same 2:1 block
-// that each eighth of the game's cube becomes.
-const COUNT = 512;
-const LONG = 1.5;         // the flat rectangle's long side, in cube widths
-const P3 = [], UV = [];
-for (let i = 0; i < COUNT; i++) {
+// 3D: order 3, 8^3 = 512 cells. 2D: order 5, 32x32 = 1024 cells.
+// Both curves run through their space at an even pace, so 2D cells 2i and 2i+1
+// cover the same stretch of the curve as 3D cell i. We give the 3D curve two
+// points per cell: its centre and the midpoint of the step to the next cell.
+// Same curve (corners intact), just intermediate points: 1024 on each side.
+const CELLS3 = 512, COUNT = 1024;
+const SQ = 1.35;          // the flat square is drawn a bit larger than the cube face
+const C3 = [];
+for (let i = 0; i < CELLS3; i++) {
   const [x, y, z] = hilbertPoint(i, 3, 3);
-  P3.push([(x + 0.5) / 8, (y + 0.5) / 8, (z + 0.5) / 8]);
-  UV.push(hilbertPoint(i, 5, 2));
+  C3.push([(x + 0.5) / 8, (y + 0.5) / 8, (z + 0.5) / 8]);
 }
-// fit the rectangle, centred, into the cube's middle plane
-const minU = Math.min(...UV.map(p => p[0])), maxU = Math.max(...UV.map(p => p[0]));
-const minV = Math.min(...UV.map(p => p[1])), maxV = Math.max(...UV.map(p => p[1]));
-const CELL = LONG / Math.max(maxU - minU + 1, maxV - minV + 1);
-const RECT_W = (maxU - minU + 1) * CELL, RECT_H = (maxV - minV + 1) * CELL;
-const P2 = UV.map(([u, v]) => [0.5 - RECT_W / 2 + (u - minU + 0.5) * CELL, 0.5 - RECT_H / 2 + (v - minV + 0.5) * CELL, 0.5]);
+// position along the 3D path at fractional cell index s (half a step past the ends is allowed)
+function along(s) {
+  const i = Math.max(0, Math.min(CELLS3 - 2, Math.floor(s)));
+  const f = s - i, a = C3[i], b = C3[i + 1];
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+}
+const P3 = [], P2 = [];
+for (let j = 0; j < COUNT; j++) {
+  P3.push(along(Math.min(j / 2, CELLS3 - 1)));   // the last point stays at the last cell centre
+  const [u, v] = hilbertPoint(j, 5, 2);
+  P2.push([0.5 + SQ * ((u + 0.5) / 32 - 0.5), 0.5 + SQ * ((v + 0.5) / 32 - 0.5), 0.5]);   // square in the middle plane
+}
 
 // ---------------------------------------------------------------------------
 // Ball
@@ -126,7 +133,7 @@ function stage(t) {
 const CAPTIONS = [
   [4,  "1 · A ball bouncing inside a cube."],
   [9,  "2 · A Hilbert curve visits every cell of the cube, one neighbour at a time. Cells inside the ball are blue."],
-  [13, "3 · Keep the order, and unfold the curve flat…"],
+  [13, "3 · Keep the order, and unfold the curve into a square…"],
   [17, "4 · …this flat picture is what the player sees. The blue cells are the ball."],
   [21, "5 · Folding back into the cube."],
   [24, "6 · And it's just a ball again."],
@@ -158,6 +165,10 @@ function proj(q) {
 }
 
 const BLUE = "31, 95, 230";
+const CUBE_EDGES = [];
+for (const a of [0, 1]) for (const b of [0, 1])
+  CUBE_EDGES.push([[0, a, b], [1, a, b]], [[a, 0, b], [a, 1, b]], [[a, b, 0], [a, b, 1]]);
+const SX = new Float32Array(COUNT), SY = new Float32Array(COUNT), BLUEPT = new Uint8Array(COUNT);
 let T = 0;              // position in the loop; can be set from the console for testing
 let paused = false;
 
@@ -168,27 +179,31 @@ function draw() {
   pitch = s.wobble * (0.32 + 0.12 * Math.cos(w));
 
   ctx.clearRect(0, 0, W, W);
-  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  ctx.lineCap = "square"; ctx.lineJoin = "miter";   // crisp right-angle corners
 
-  // cube wireframe (fades as the curve flattens)
+  // cube wireframe (fades as the curve flattens). Edges behind the ball are
+  // drawn now, edges in front of it after the ball, so the ball sits inside.
   const cubeA = 0.55 * (1 - s.morph);
-  if (cubeA > 0.01) {
+  const ballF = proj(ball.p)[2];                 // larger f = nearer the camera
+  const drawCube = front => {
+    if (cubeA <= 0.01) return;
     ctx.strokeStyle = `rgba(0,0,0,${cubeA})`; ctx.lineWidth = 1.2;
     ctx.beginPath();
-    for (const a of [0, 1]) for (const b of [0, 1]) {
-      for (const [p, q] of [[[0, a, b], [1, a, b]], [[a, 0, b], [a, 1, b]], [[a, b, 0], [a, b, 1]]]) {
-        const P = proj(p), Q = proj(q); ctx.moveTo(P[0], P[1]); ctx.lineTo(Q[0], Q[1]);
-      }
+    for (const [p, q] of CUBE_EDGES) {
+      const mid = proj([(p[0] + q[0]) / 2, (p[1] + q[1]) / 2, (p[2] + q[2]) / 2]);
+      if ((mid[2] > ballF) !== front) continue;
+      const P = proj(p), Q = proj(q); ctx.moveTo(P[0], P[1]); ctx.lineTo(Q[0], Q[1]);
     }
     ctx.stroke();
-  }
+  };
+  drawCube(false);
 
   // square outline once the curve is flat
   if (s.morph > 0.01 && s.curve > 0.01) {
     ctx.strokeStyle = `rgba(0,0,0,${0.35 * s.morph * s.curve})`; ctx.lineWidth = 1;
     ctx.beginPath();
     [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]].forEach(([x, y], i) => {
-      const P = proj([0.5 + RECT_W * (x - 0.5), 0.5 + RECT_H * (y - 0.5), 0.5]); i ? ctx.lineTo(P[0], P[1]) : ctx.moveTo(P[0], P[1]);
+      const P = proj([0.5 + SQ * (x - 0.5), 0.5 + SQ * (y - 0.5), 0.5]); i ? ctx.lineTo(P[0], P[1]) : ctx.moveTo(P[0], P[1]);
     });
     ctx.stroke();
   }
@@ -196,18 +211,28 @@ function draw() {
   // the curve: black outside the ball, blue inside; points move from P3 to P2
   if (s.curve > 0.01) {
     const m = s.morph;
-    const pts = new Array(COUNT), blue = new Uint8Array(COUNT);
+    // project every point once, into preallocated buffers (no per-frame allocation)
+    const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const r2 = R * R, [bx, by, bz] = ball.p;
     for (let i = 0; i < COUNT; i++) {
       const a = P3[i], b = P2[i];
-      pts[i] = proj([a[0] + (b[0] - a[0]) * m, a[1] + (b[1] - a[1]) * m, a[2] + (b[2] - a[2]) * m]);
-      blue[i] = inside(a);            // colour always comes from the cell's place in the cube
+      const X = a[0] + (b[0] - a[0]) * m - 0.5, Y = a[1] + (b[1] - a[1]) * m - 0.5, Z = a[2] + (b[2] - a[2]) * m - 0.5;
+      const x1 = X * cy - Z * sy, z1 = X * sy + Z * cy;
+      const y2 = Y * cp - z1 * sp, z2 = Y * sp + z1 * cp;
+      const f = (W * 1.7) / (z2 + 3.4);
+      SX[i] = W / 2 + x1 * f; SY[i] = W / 2 - y2 * f;
+      // colour always comes from the point's place in the cube
+      BLUEPT[i] = (a[0] - bx) ** 2 + (a[1] - by) ** 2 + (a[2] - bz) ** 2 < r2 ? 1 : 0;
     }
     const width = 1.9 - 0.5 * m;
     for (const isBlue of [0, 1]) {
+      // draw each same-coloured run as one continuous polyline
       ctx.beginPath();
+      let open = false;
       for (let i = 0; i < COUNT - 1; i++) {
-        if ((blue[i] || blue[i + 1] ? 1 : 0) !== isBlue) continue;   // a segment touching the ball is blue
-        ctx.moveTo(pts[i][0], pts[i][1]); ctx.lineTo(pts[i + 1][0], pts[i + 1][1]);
+        if ((BLUEPT[i] | BLUEPT[i + 1]) !== isBlue) { open = false; continue; }   // a segment touching the ball is blue
+        if (!open) { ctx.moveTo(SX[i], SY[i]); open = true; }
+        ctx.lineTo(SX[i + 1], SY[i + 1]);
       }
       if (isBlue) { ctx.strokeStyle = `rgba(${BLUE},${s.curve})`; ctx.lineWidth = width + 1.6; }
       else        { ctx.strokeStyle = `rgba(0,0,0,${0.62 * s.curve})`; ctx.lineWidth = width; }
@@ -225,6 +250,8 @@ function draw() {
     ctx.fillStyle = g;
     ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.fill();
   }
+
+  drawCube(true);
 
   const cap = CAPTIONS.find(([end]) => T < end)[1];
   const capEl = document.getElementById("caption");
