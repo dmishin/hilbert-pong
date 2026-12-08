@@ -14,8 +14,20 @@
   #hud b { color: #ddd; font-weight: 600; }
   #hud .lives { color: #e66; }
   #hud .wide { color: #4bd; }
-  #toast { display: inline-block; min-width: 90px; margin-left: 12px; color: #7f8; font-weight: 600; opacity: 0; transition: opacity .6s; }
-  #toast.show { opacity: 1; transition: none; }
+  #notes { position: fixed; top: 34px; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; pointer-events: none; }
+  .note { font-size: 16px; font-weight: 700; text-shadow: 0 0 6px #000, 0 0 2px #000; animation: note 1.6s ease-out forwards; }
+  .note.score { color: #eee; }
+  .note.prize { color: #7f8; }
+  .note.good  { color: #7f8; }
+  .note.bad   { color: #f55; }
+  .note.dim   { color: #888; }
+  @keyframes note {
+    0%   { opacity: 0; transform: translateY(6px) scale(.9); }
+    10%  { opacity: 1; transform: translateY(0) scale(1.08); }
+    20%  { transform: scale(1); }
+    65%  { opacity: 1; }
+    100% { opacity: 0; transform: translateY(-14px); }
+  }
   button { pointer-events: auto; font: inherit; font-size: 12px; color: #888; background: #111; border: 1px solid #333; border-radius: 4px; padding: 2px 10px; cursor: pointer; }
   button:hover { color: #ddd; border-color: #666; }
   #endBtn { margin-left: 12px; }
@@ -38,7 +50,8 @@
   <canvas id="screen" width="512" height="512"></canvas>
   <canvas id="reveal" width="512" height="512"></canvas>
 </div>
-<div id="hud"><span id="stats"></span><span id="toast"></span><button id="endBtn" tabindex="-1" title="End game (Esc)">end game</button></div>
+<div id="hud"><span id="stats"></span><button id="endBtn" tabindex="-1" title="End game (Esc)">end game</button></div>
+<div id="notes"></div>
 <div id="over"><div class="box">
   <h1>GAME OVER</h1>
   <div>score</div><div class="big" id="finalScore">0</div>
@@ -268,13 +281,15 @@ function gameOver() {
   if (isNew) snd.highScore();
 }
 
-let toastTimer = 0;
-function toast(text) {
-  const t = document.getElementById("toast");
-  t.textContent = text;
-  t.classList.add("show");
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove("show"), 900);
+// short-lived event notifications, newest on top; small score ticks are not shown
+const notesEl = document.getElementById("notes");
+function notify(text, kind) {
+  const n = document.createElement("div");
+  n.className = "note " + kind;
+  n.textContent = text;
+  notesEl.prepend(n);
+  n.addEventListener("animationend", () => n.remove());
+  while (notesEl.children.length > 5) notesEl.lastChild.remove();
 }
 
 // ---------------------------------------------------------------------------
@@ -321,13 +336,13 @@ function wallBounce() { ball.flash = 1; score += PTS_WALL; snd.wall(); }
 function hitBlock(i) {
   const b = blocks[i];
   blocks.splice(i, 1);
-  score += PTS_BLOCK;
+  score += PTS_BLOCK; notify("+" + PTS_BLOCK, "score");
   ball.flash = 1;
   snd.block();
   if (Math.random() < PRIZE_CHANCE) {
     const types = ["wide", "points", "life"];
     prizes.push({ x: b.x, y: b.y, z: b.z, type: types[Math.floor(Math.random() * 3)], flash: 0, phase: 0, danger: 0 });
-    snd.prizeOut();
+    snd.prizeOut(); notify("prize!", "prize");
   }
   spawnBlock();
 }
@@ -336,11 +351,11 @@ function catchPrize(p) {
   bat.flash = 1;
   if (p.type === "wide") {
     bat.wide = WIDE_TIME; bat.hw = BAT_HW_WIDE;     // refresh, never stacks
-    snd.wide(); toast("wide bat");
+    snd.wide(); notify("wide bat", "prize");
   } else if (p.type === "points") {
-    score += PTS_PRIZE; snd.points(); toast("+" + PTS_PRIZE);
+    score += PTS_PRIZE; snd.points(); notify("+" + PTS_PRIZE, "prize");
   } else {
-    lives++; snd.life(); toast("+1 life");
+    lives++; snd.life(); notify("+1 life", "good");
   }
 }
 
@@ -356,7 +371,7 @@ function step(dt) {
   if (keys.has("arrowdown") || keys.has("s")) my -= 1;
   if (bat.wide > 0) {
     bat.wide -= dt;
-    if (bat.wide <= 0) { bat.wide = 0; bat.hw = BAT_HW_NORMAL; snd.shrink(); }
+    if (bat.wide <= 0) { bat.wide = 0; bat.hw = BAT_HW_NORMAL; snd.shrink(); notify("bat back to normal", "dim"); }
   }
   const wantX = bat.x + mx * BAT_SPEED * dt, wantY = bat.y + my * BAT_SPEED * dt;
   bat.x = clamp(wantX, bat.hw, N3 - bat.hw);
@@ -382,7 +397,7 @@ function step(dt) {
         Math.abs(p.x - bat.x) <= bat.hw + PRIZE_HS && Math.abs(p.y - bat.y) <= bat.hw + PRIZE_HS) {
       p.dead = true; catchPrize(p);
     } else if (p.z + PRIZE_HS < 0) {
-      p.dead = true; snd.prizeMiss();
+      p.dead = true; snd.prizeMiss(); notify("prize lost", "dim");
     }
   }
   prizes = prizes.filter(p => !p.dead);
@@ -438,7 +453,7 @@ function step(dt) {
       ball.vy += 0.5 * dy / reach;
       keepBallMovingInZ();
       ball.flash = 1;
-      score += PTS_BAT;
+      score += PTS_BAT; notify("+" + PTS_BAT, "score");
       snd.bat();
     }
   }
@@ -446,7 +461,7 @@ function step(dt) {
   // escaped
   if (ball.z < -BALL_R) {
     lives--;
-    snd.lost();
+    snd.lost(); notify("−1 life", "bad");
     if (lives <= 0) { gameOver(); return; }
     ball.hidden = 0.9;
   }
