@@ -2,10 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Hilbert Pong</title>
 <style>
   html, body { margin: 0; height: 100%; background: #000; color: #555; font: 12px system-ui, sans-serif; overflow: hidden; }
-  #wrap { display: flex; gap: 16px; align-items: center; justify-content: center; height: 100%; }
+  #wrap { display: flex; gap: 16px; align-items: center; justify-content: center; height: 100%; box-sizing: border-box; }
+  #views { display: flex; gap: 16px; align-items: center; justify-content: center; }
+  #side { display: none; }
   canvas { display: block; background: #000; image-rendering: pixelated; }
   #reveal { display: none; background: #06080c; cursor: grab; image-rendering: auto; }
   body.reveal #reveal { display: block; }
@@ -46,14 +49,44 @@
   #over .revealedNote { color: #fb4; font-size: 13px; margin-top: 8px; }
   #over button { margin-top: 18px; font-size: 14px; padding: 5px 16px; }
 
+  /* ---- touch devices ---- */
+  body.touch { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; overscroll-behavior: none; }
+  body.touch #endBtn, body.touch #helpBtn, body.touch #help { display: none; }
+  body.touch #wrap { padding: 50px 8px 8px; gap: 8px; }
+  body.touch #side { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; }
+  body.touch #pad { flex: 1; min-height: 0; position: relative; border: 1px dashed #2a2f38; border-radius: 12px;
+    background: radial-gradient(circle, #1d222b 1.2px, transparent 1.6px) 0 0 / 22px 22px; }
+  #padHint { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
+    color: #556; font-size: 15px; pointer-events: none; transition: opacity 1.2s; }
+  #pad.used #padHint { opacity: 0; }
+  #touchBar { display: flex; gap: 8px; }
+  #touchBar button { flex: 1; font-size: 15px; padding: 12px 0; border-radius: 10px; color: #aaa; touch-action: manipulation; }
+  #touchBar button.on { color: #fb4; border-color: #a73; }
+  body.touch.portrait #wrap { flex-direction: column; justify-content: flex-start; }
+  body.touch.portrait #views { flex-direction: column; gap: 8px; }
+  body.touch.portrait #side { flex: 1; align-self: stretch; }
+  body.touch.landscape #wrap { flex-direction: row; padding-top: 50px; }
+  body.touch.landscape #side { align-self: stretch; flex: 1; max-width: 42%; }
+
   #help { position: fixed; bottom: 6px; left: 0; right: 0; text-align: center; pointer-events: none; }
   body.nohelp #help { display: none; }
 </style>
 </head>
 <body>
 <div id="wrap">
-  <canvas id="screen" width="512" height="512"></canvas>
-  <canvas id="reveal" width="512" height="512"></canvas>
+  <div id="views">
+    <canvas id="screen" width="512" height="512"></canvas>
+    <canvas id="reveal" width="512" height="512"></canvas>
+  </div>
+  <div id="side">
+    <div id="pad"><div id="padHint">drag here to move the bat</div></div>
+    <div id="touchBar">
+      <button id="tPause" tabindex="-1">⏸ pause</button>
+      <button id="tReveal" tabindex="-1">👁 reveal</button>
+      <button id="tEnd" tabindex="-1">✕ end</button>
+      <button id="tHelp" tabindex="-1">?</button>
+    </div>
+  </div>
 </div>
 <div id="hud"><span id="stats"></span><button id="endBtn" tabindex="-1" title="End game (Esc)">end game</button><a id="helpBtn" class="btn" href="help.html" target="_blank" tabindex="-1">what is it?</a></div>
 <div id="hud2"></div>
@@ -314,15 +347,26 @@ function notify(text, kind) {
 // Input
 // ---------------------------------------------------------------------------
 const keys = new Set();
+
+// actions shared by keys and touch buttons
+function setPaused(p) {
+  paused = p && !over;
+  document.getElementById("tPause").textContent = paused ? "▶ play" : "⏸ pause";
+}
+function togglePause() { setPaused(!paused); }
+function toggleReveal() {
+  document.body.classList.toggle("reveal"); resize();
+  document.getElementById("tReveal").classList.toggle("on", revealOpen());
+  if (revealOpen() && !over && !revealed) { revealed = true; notify("revealed", "reveal"); }
+}
+function openHelp() { setPaused(true); window.open("help.html", "_blank"); }
+
 addEventListener("keydown", e => {
   ensureAudio();
   const k = e.key.toLowerCase();
-  if (k === "r") {
-    document.body.classList.toggle("reveal"); resize();
-    if (revealOpen() && !over && !revealed) { revealed = true; notify("revealed", "reveal"); }
-  }
+  if (k === "r") toggleReveal();
   else if (k === "h") document.body.classList.toggle("nohelp");
-  else if (k === " ") { if (!over) paused = !paused; }
+  else if (k === " ") togglePause();
   else if (k === "+" || k === "=") speedMul = Math.min(4, speedMul * 1.25);
   else if (k === "-" || k === "_") speedMul = Math.max(0.2, speedMul / 1.25);
   else if (k === "escape") gameOver();
@@ -334,7 +378,49 @@ addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
 addEventListener("blur", () => keys.clear());
 addEventListener("pointerdown", ensureAudio);
 document.getElementById("helpBtn").addEventListener("mousedown", e => e.preventDefault());   // keep keyboard on the game
-document.getElementById("helpBtn").addEventListener("click", () => { if (!over) paused = true; });   // don't lose lives while reading
+document.getElementById("helpBtn").addEventListener("click", () => setPaused(true));   // don't lose lives while reading
+// pause when the page is hidden (switching apps or tabs)
+document.addEventListener("visibilitychange", () => { if (document.hidden) setPaused(true); });
+
+// ---- touch: buttons ----
+for (const [id, fn] of [["tPause", togglePause], ["tReveal", toggleReveal], ["tEnd", gameOver], ["tHelp", openHelp]])
+  document.getElementById(id).addEventListener("click", e => { ensureAudio(); fn(); });
+
+// ---- touch: relative "touchpad" drag anywhere except buttons and the 3D view ----
+// Relative on purpose: touching a spot never jumps the bat there, so the finger
+// gives no more information about the bat's true position than the arrow keys.
+let padDX = 0, padDY = 0, padPointer = null, padLast = null;
+const padEl = document.getElementById("pad");
+const padSens = () => (N3 - 2 * BAT_HW_NORMAL) / Math.max(200, padEl.clientWidth || Math.min(innerWidth, innerHeight) * 0.9);
+addEventListener("pointerdown", e => {
+  if (e.pointerType === "mouse" || padPointer !== null) return;
+  if (e.target.closest("button, a, #reveal, #over .box")) return;
+  enableTouch();
+  padPointer = e.pointerId; padLast = [e.clientX, e.clientY];
+});
+addEventListener("pointermove", e => {
+  if (e.pointerId !== padPointer) return;
+  padDX += e.clientX - padLast[0]; padDY += e.clientY - padLast[1];
+  padLast = [e.clientX, e.clientY];
+  padEl.classList.add("used");
+});
+const padEnd = e => { if (e.pointerId === padPointer) padPointer = null; };
+addEventListener("pointerup", padEnd);
+addEventListener("pointercancel", padEnd);
+
+// vibration is only allowed after the user has touched the page
+const haptic = ms => {
+  if (!document.body.classList.contains("touch") || !navigator.vibrate) return;
+  if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return;
+  navigator.vibrate(ms);
+};
+
+function enableTouch() {
+  if (document.body.classList.contains("touch")) return;
+  document.body.classList.add("touch");
+  document.getElementById("againBtn").textContent = "play again";
+  resize();
+}
 for (const [id, fn] of [["endBtn", gameOver], ["againBtn", newGame]]) {
   const b = document.getElementById(id);
   b.addEventListener("mousedown", e => e.preventDefault());   // never take keyboard focus
@@ -396,11 +482,17 @@ function step(dt) {
     bat.wide -= dt;
     if (bat.wide <= 0) { bat.wide = 0; bat.hw = BAT_HW_NORMAL; snd.shrink(); notify("bat back to normal", "dim"); }
   }
-  const wantX = bat.x + mx * BAT_SPEED * dt, wantY = bat.y + my * BAT_SPEED * dt;
+  const sens = padSens();
+  const px = padDX * sens, py = -padDY * sens;           // screen y grows downward
+  padDX = padDY = 0;
+  const wantX = bat.x + mx * BAT_SPEED * dt + px, wantY = bat.y + my * BAT_SPEED * dt + py;
   bat.x = clamp(wantX, bat.hw, N3 - bat.hw);
   bat.y = clamp(wantY, bat.hw, N3 - bat.hw);
-  const blocked = (mx && bat.x !== wantX ? 1 : 0) | (my && bat.y !== wantY ? 2 : 0);
-  if (blocked & ~bat.blocked) { bat.flash = 1; snd.bump(); }   // newly pushing against an edge
+  // a finger moves in bursts, so remember a push into an edge for a moment
+  bat.padPushX = px && bat.x !== wantX ? 0.2 : Math.max(0, (bat.padPushX || 0) - dt);
+  bat.padPushY = py && bat.y !== wantY ? 0.2 : Math.max(0, (bat.padPushY || 0) - dt);
+  const blocked = ((mx && bat.x !== wantX) || bat.padPushX > 0 ? 1 : 0) | ((my && bat.y !== wantY) || bat.padPushY > 0 ? 2 : 0);
+  if (blocked & ~bat.blocked) { bat.flash = 1; snd.bump(); haptic(15); }   // newly pushing against an edge
   bat.blocked = blocked;
   bat.flash = Math.max(0, bat.flash - dt / 0.3);
 
@@ -484,7 +576,7 @@ function step(dt) {
   // escaped
   if (ball.z < -BALL_R) {
     lives--;
-    snd.lost(); notify("−1 life", "bad");
+    snd.lost(); notify("−1 life", "bad"); haptic(70);
     if (lives <= 0) { gameOver(); return; }
     ball.hidden = 0.9;
   }
@@ -707,11 +799,34 @@ function renderHud() {
 
 // ---------------------------------------------------------------------------
 function resize() {
-  const panes = document.body.classList.contains("reveal") ? 2 : 1;
-  const avail = Math.min((innerWidth - 16 * (panes + 1)) / panes, innerHeight - 30);
-  const size = avail >= 1024 ? Math.floor(avail / 512) * 512 : Math.max(256, Math.floor(avail));
+  const panes = revealOpen() ? 2 : 1;
+  const body = document.body;
+  let size;
+  if (!body.classList.contains("touch")) {
+    const avail = Math.min((innerWidth - 16 * (panes + 1)) / panes, innerHeight - 30);
+    size = avail >= 1024 ? Math.floor(avail / 512) * 512 : Math.max(256, Math.floor(avail));
+  } else {
+    const portrait = innerHeight >= innerWidth;
+    body.classList.toggle("portrait", portrait);
+    body.classList.toggle("landscape", !portrait);
+    const TOP = 50, PAD = 8, GAP = 8, BAR = 52, MIN_PAD = panes === 1 ? 140 : 70;
+    if (portrait) {
+      // views stacked, then the pad (at least MIN_PAD tall) and the button bar
+      const h = innerHeight - TOP - PAD - BAR - MIN_PAD - GAP * (panes + 1);
+      size = Math.min(innerWidth - 2 * PAD, h / panes);
+    } else {
+      // views side by side on the left, pad and buttons on the right
+      const w = innerWidth * 0.62 - PAD - GAP * panes;
+      size = Math.min(w / panes, innerHeight - TOP - PAD);
+    }
+    size = Math.max(120, Math.floor(size));
+  }
   for (const cv of [screen, reveal]) cv.style.width = cv.style.height = size + "px";
 }
+// touch UI: on coarse-pointer devices (now or when that changes), or after the first touch
+const coarseMQ = matchMedia("(pointer: coarse)");
+if (coarseMQ.matches) document.body.classList.add("touch");
+coarseMQ.addEventListener("change", e => { if (e.matches) enableTouch(); });
 addEventListener("resize", resize);
 resize();
 
