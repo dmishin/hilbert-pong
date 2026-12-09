@@ -504,8 +504,9 @@ function step(dt) {
   let mx = 0, my = 0;
   if (keys.has("arrowleft") || keys.has("a")) mx -= 1;
   if (keys.has("arrowright") || keys.has("d")) mx += 1;
-  if (keys.has("arrowup") || keys.has("w")) my += 1;
-  if (keys.has("arrowdown") || keys.has("s")) my -= 1;
+  // y is inverted (up moves the bat toward y = 0), which felt more natural in play
+  if (keys.has("arrowup") || keys.has("w")) my -= 1;
+  if (keys.has("arrowdown") || keys.has("s")) my += 1;
   if (bat.wide > 0) {
     bat.wide -= dt;
     if (bat.wide <= 0) { bat.wide = 0; bat.hw = BAT_HW_NORMAL; snd.shrink(); notify("Bat back to normal", "dim"); }
@@ -516,7 +517,7 @@ function step(dt) {
     mx = my = 0;
   }
   const sens = padSens();
-  const px = padDX * sens, py = -padDY * sens;           // screen y grows downward
+  const px = padDX * sens, py = padDY * sens;            // inverted y, same as the keys
   padDX = padDY = 0;
   const wantX = bat.x + mx * BAT_SPEED * dt + px, wantY = bat.y + my * BAT_SPEED * dt + py;
   bat.x = clamp(wantX, bat.hw, N3 - bat.hw);
